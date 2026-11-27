@@ -82,45 +82,45 @@
 -- Revision History:
 -- Ver#  When      Who      What
 -- ----  --------  -------- --------------------------------------------------
--- 0.1   06.07.23  khubbard Rev01 Creation
--- 0.11  11.30.23  khubbard       Added trig_bits param
--- 0.12  02.02.24  khubbard       Timestamp rollover fix on infrequent deltas
--- 0.13  02.22.24  khubbard       View ROM size added at 0x10
--- 0.14  02.22.24  khubbard       Fixed rle timestamp rollover bug
--- 0.15  03.28.24  khubbard       Timing opt for rle_bit_cnt[5:0]
--- 0.16  04.29.24  khubbard       Timing opt for rle_header_q[3:0]
--- 0.17  10.30.24  khubbard       Deprecated pod_user_stim, _stat 
--- 0.17  10.31.24  khubbard       Expanded ctrl_0_reg to add all params
--- 0.18  11.05.24  khubbard       Params for norom_view_ dwords,bytes,bits
--- 0.19  12.16.24  khubbard       Default pod_user_mask_en=1
--- 0.20  01.29.25  khubbard       Fixed simulation issue with bit masking mux.
+-- 0.1   06.07.23  khubbard Creation
+-- 0.11  11.30.23  khubbard Added trig_bits param
+-- 0.12  02.02.24  khubbard Timestamp rollover fix on infrequent deltas
+-- 0.13  02.22.24  khubbard View ROM size added at 0x10
+-- 0.14  02.22.24  khubbard Fixed rle timestamp rollover bug
+-- 0.15  03.28.24  khubbard Timing opt for rle_bit_cnt[5:0]
+-- 0.16  04.29.24  khubbard Timing opt for rle_header_q[3:0]
+-- 0.17  10.30.24  khubbard Deprecated pod_user_stim, _stat 
+-- 0.17  10.31.24  khubbard Expanded ctrl_0_reg to add all params
+-- 0.18  11.05.24  khubbard Params for norom_view_ dwords,bytes,bits
+-- 0.19  12.16.24  khubbard Default pod_user_mask_en=1
+-- 0.20  01.29.25  khubbard Fixed simulation issue with bit masking mux.
+-- 0.21  11.27.26  khubbard Fixed Quartus RAM mux for-loop issue. RTL cleanup.  
 -- ***************************************************************************/
 `default_nettype none // Strictly enforce all nets to be declared
 `timescale 1 ns/ 100 ps
 
 module sump3_rle_pod #
 (
-  parameter pod_name             =  "name_unknown",// 12 ch ASCII name for pod
-  parameter pod_instance         =  0,// Integer 0-255. only used for generates
+  parameter [95:0] pod_name   =  "name_unknown",// 12 ch ASCII name for pod
+  parameter pod_instance      =  0,// Integer 0-255. only used for generates
 
-  parameter rle_hw_revision      =  8'h01,
-  parameter pod_disable          =  0,// Remove RAM+gates,remain on trigger team
-  parameter rle_disable          =  0,// Disable RLE for Fmax. Removes XOR chain
-  parameter pod_user_ctrl_en     =  1,// Disabling features will shrink design
-//parameter pod_user_stim_en     =  1,// but software won't know they are gone.
-  parameter pod_user_mask_en     =  1,
-  parameter pod_name_en          =  1,
-  parameter norom_view_dwords    =  0,// If no ROM used, display all events in
-  parameter norom_view_words     =  0,// If no ROM used, display all events in
-  parameter norom_view_bytes     =  0,// this Pod as dwords, bytes or bits.  
-  parameter norom_view_bits      =  0,// 
-  parameter trigger_comp_en      =  1,
-  parameter trigger_en           =  1,// Removing trigs will make faster design
-  parameter view_rom_en          =  0,// Define signal names in a ROM 
-  parameter view_rom_size        =  16384,// Number of bits in ROM
-  parameter view_rom_txt         =  {""},
+  parameter rle_hw_revision   =  8'h01,
+  parameter pod_disable       =  0,// Remove RAM+ROM+gates,stay on trig team
+  parameter rle_disable       =  0,// Disable RLE for Fmax. Removes XOR chain
+  parameter pod_user_ctrl_en  =  1,// Disabling features will shrink design
+  parameter pod_user_mask_en  =  1,
+  parameter pod_name_en       =  1,
+  parameter norom_view_dwords =  0,// If no ROM used, display all events in
+  parameter norom_view_words  =  0,// If no ROM used, display all events in
+  parameter norom_view_bytes  =  0,// this Pod as dwords, bytes or bits.  
+  parameter norom_view_bits   =  0,// 
+  parameter trigger_comp_en   =  1,
+  parameter trigger_en        =  1,// Removing trigs will make faster design
+  parameter view_rom_en       =  0,// Define signal names in a ROM 
+  parameter view_rom_size     =  16384,// Number of bits in ROM
+  parameter view_rom_txt      =  {""},
 
-  parameter trig_bits            = 32'b11111111_11111111_11111111_11111111,
+  parameter trig_bits         = 32'b11111111_11111111_11111111_11111111,
 
   // Only alter if extra pipeline stages are added to MISO/MOSI bus xface
   parameter trig_offset_core_cks = 8'd8,  // cks from trig_miso to trig_mosi
@@ -133,7 +133,7 @@ module sump3_rle_pod #
   parameter rle_ram_pipe_stages  =  0,  // 0,1 or 2 write pipe stages to RAM 
   parameter rle_ram_width        =  72, // Must be sum of code+timestamp+data
   parameter rle_code_bits        =  2,  // Must be 2. Do not change
-  parameter rle_timestamp_bits   =  38, // Variable. Defines max capture time
+  parameter rle_timestamp_bits   =  38, // Variable <= 64. 2^N = max RLE time
   parameter rle_data_bits        =  32  // 1-8192
 )
 (
@@ -143,8 +143,6 @@ module sump3_rle_pod #
   output reg                      pod_miso,
 // What follows are optional and may be left floating
   output wire [31:0]              pod_user_ctrl,
-//output wire [31:0]              pod_user_stim,
-//input  wire [31:0]              pod_user_stat,
   output wire                     pod_user_trig,
   output wire [31:0]              pod_user_mask,
   output wire                     pod_user_pretrig,
@@ -196,8 +194,8 @@ module sump3_rle_pod #
   reg                            rd_request_p1 = 0;
   reg                            rd_request_p2 = 0;
  
-  reg  [rle_data_bits-1:0]       events_meta      = 0;
-  reg  [rle_data_bits-1:0]       events_loc       = 0;
+  (* ASYNC_REG = "TRUE" *) reg  [rle_data_bits-1:0] events_meta = 0;
+  (* ASYNC_REG = "TRUE" *) reg  [rle_data_bits-1:0] events_loc  = 0;
   reg  [rle_data_bits-1:0]       events_loc_muxd  = 0;
   reg  [rle_data_bits-1:0]       events_p1        = 0;
   reg  [rle_data_bits-1:0]       events_p2        = 0;
@@ -210,7 +208,6 @@ module sump3_rle_pod #
 
   reg                            rle_wr_en;
   reg  [rle_code_bits-1:0]       rle_code;
-//reg  [rle_timestamp_bits-1:0]  rle_time;
   reg  [63:0]                    rle_time;
   reg  [63:0]                    rle_time_p1;
   reg  [rle_data_bits-1:0]       rle_data;
@@ -287,9 +284,11 @@ module sump3_rle_pod #
 // Check for valid input parameters. 
 // Function halt_synthesis doesn't exist so instantiating will halt synthesis
 //-----------------------------------------------------------------------------
+genvar name_byte;
 generate
   if ( rle_disable == 0 ) begin
-    if ((rle_code_bits+rle_data_bits+rle_timestamp_bits) != rle_ram_width ) begin
+    if ((rle_code_bits+rle_data_bits+rle_timestamp_bits) != rle_ram_width ||
+         rle_code_bits != 2 || rle_timestamp_bits > 64                   ) begin
       halt_synthesis_rle_pod_bad_ram_width();
     end
   end else begin
@@ -306,6 +305,20 @@ generate
 
   if ( 2**rle_ram_depth_bits != rle_ram_depth_len ) begin
     halt_synthesis_rle_pod_bad_ram_length();
+  end
+
+  if ( view_rom_en == 1 ) begin
+    if ( view_rom_size < 32 ||
+         (view_rom_size % 32) != 0 ||
+         (view_rom_size / 32) > (2**20) ) begin
+      halt_synthesis_rle_pod_bad_view_rom_size();
+    end
+  end
+
+  for ( name_byte = 0; name_byte < 12; name_byte = name_byte + 1 ) begin
+    if ( pod_name[name_byte*8 +: 8] == 8'h00 ) begin
+      halt_synthesis_pod_name_must_be_12_chars();
+    end
   end
 endgenerate
 
@@ -373,27 +386,23 @@ always @ ( posedge clk_cap ) begin
   cfg_init    <= 0;
 
   // Idle      
-//if          ( rle_bit_cnt == 6'd3 && rle_header_q == 4'b1000 ) begin
-  if          ( rle_3bit == 1       && rle_header_q[2:0] == 3'b000 ) begin
+  if          ( rle_3bit == 1 && rle_header_q[2:0] == 3'b000 ) begin
     cfg_idle_jk <= 1;
     cfg_arm_jk  <= 0;
 
   // Init
-//end else if ( rle_bit_cnt == 6'd3 && rle_header_q == 4'b1001 ) begin
-  end else if ( rle_3bit    == 1    && rle_header_q[2:0] == 3'b001 ) begin
+  end else if ( rle_3bit == 1 && rle_header_q[2:0] == 3'b001 ) begin
     cfg_idle_jk <= 0;
     cfg_init    <= 1;
     cfg_arm_jk  <= 0;
 
   // Arm
-//end else if ( rle_bit_cnt == 6'd3 && rle_header_q == 4'b1010 ) begin
-  end else if ( rle_3bit    == 1    && rle_header_q[2:0] == 3'b010 ) begin
+  end else if ( rle_3bit == 1 && rle_header_q[2:0] == 3'b010 ) begin
     cfg_idle_jk <= 0;
     cfg_arm_jk  <= 1;
 
   // Trigger
-//end else if ( rle_bit_cnt == 6'd3 && rle_header_q == 4'b1011 ) begin
-  end else if ( rle_3bit    == 1    && rle_header_q[2:0] == 3'b011 ) begin
+  end else if ( rle_3bit == 1 && rle_header_q[2:0] == 3'b011 ) begin
     cfg_trigger <= 1;
   end
 end
@@ -406,13 +415,11 @@ always @ ( posedge clk_cap ) begin
   lb_wr   <= 0;
   lb_rd   <= 0;
   // Write 32b
-//if ( rle_bit_cnt == 6'd4 && rle_header_q == 4'b1101 ) begin
   if ( rle_bit_cnt_p1 == 6'd5 && rle_header_q[2:0] == 3'b101 ) begin
     lb_wr   <= 1;
     lb_addr <= rle_payload_sr[39:32];
     lb_wr_d <= rle_payload_sr[31:0];
   // Read 32b
-//end else if ( rle_bit_cnt == 6'd4 && rle_header_q == 4'b1100 ) begin
   end else if ( rle_bit_cnt_p1 == 6'd5 && rle_header_q[2:0] == 3'b100 ) begin
     lb_rd   <= 1;
     lb_addr <= rle_payload_sr[7:0];
@@ -578,9 +585,6 @@ always @ ( posedge clk_cap ) begin
   if ( pod_user_ctrl_en == 0 ) begin
     ctrl_b_reg <= 32'd0;
   end
-//if ( pod_user_stim_en == 0 ) begin
-//  ctrl_c_reg <= 32'd0;
-//end
 
   if ( lb_wr == 1 && lb_addr[7:0] == 8'h08 ) begin
     if ( view_rom_en == 1 && pod_disable == 0 ) begin
@@ -588,7 +592,7 @@ always @ ( posedge clk_cap ) begin
     end
     d_addr   <= lb_wr_d[rle_ram_depth_bits-1:0];
     d_page   <= lb_wr_d[27:20];
-    d_rom_en <= lb_wr_d[31];
+    d_rom_en <= (view_rom_en == 1) ? lb_wr_d[31] : 1'b0;
   end
 
   lb_rd_rdy <= 0;
@@ -606,7 +610,7 @@ always @ ( posedge clk_cap ) begin
       8'h0a : lb_rd_d <= ctrl_a_reg[31:0];
       8'h0b : lb_rd_d <= ctrl_b_reg[31:0];
 //    8'h0c : lb_rd_d <= ctrl_c_reg[31:0];
-//    8'h0d : lb_rd_d <= pod_user_stat[31:0];
+//    8'h0d : lb_rd_d <= 
       8'h0e : lb_rd_d <= triggerable_bits[31:0];// Which bits are triggerable
       8'h0f : lb_rd_d <= trigger_src[31:0];
       8'h10 : lb_rd_d <= view_rom_size / 1024;
@@ -694,7 +698,6 @@ end
   assign trigger_pos       =   ctrl_3_reg[7:4];
   assign trigger_comp      =   ctrl_7_reg[31:0];
   assign pod_user_ctrl     =   ctrl_b_reg[31:0];
-//assign pod_user_stim     =   ctrl_c_reg[31:0];
   assign pod_user_mask     =   ctrl_5_reg[31:0];
 
 
@@ -776,9 +779,9 @@ always @ ( posedge clk_cap ) begin
   if ( rle_trigger == 1 && trigger_src[32] == 0 ) begin
     trigger_src[32] <= 1;
     if ( rle_data_bits >= 32 ) begin
-      trigger_src <= events_trig_p1[31:0];
+      trigger_src[31:0]              <= events_trig_p1[31:0];
     end else begin
-      trigger_src <= events_trig_p1[rle_data_bits-1:0];
+      trigger_src[rle_data_bits-1:0] <= events_trig_p1[rle_data_bits-1:0];
     end
   end
   if ( sump_is_armed_p1 == 1 && sump_is_armed_p2 == 0 ) begin
@@ -988,14 +991,6 @@ begin
 end // always
 
 
-always @( posedge clk_cap )
-begin
-  if ( pod_disable == 0 ) begin
-    view_rom_addr <= rom_addr[19:0];
-  end
-end
-
-
 //-----------------------------------------------------------------------------
 // RAM has multiple pages depending on timestamp and data widths. This muxes
 // it all down to DWORD pages. For majority of designs with only 2 or 3 pages
@@ -1005,20 +1000,22 @@ end
 integer p,q;
 always @( posedge clk_cap )
 begin
+  d_do_muxd <= 32'd0;// Default
 
   // Potentially a 256:1 mux that is 32 bits wide
   for ( p = 0; p <= rle_ram_width/32; p=p+1 ) begin
     if ( d_page_p1[7:0] == p ) begin
       for ( q = 0; q < 32; q=q+1 ) begin
-        d_do_muxd[q] <= d_do_wide[ p*32+q];
-        if ( p*32+q >= rle_ram_width ) begin
+        if ( p*32+q <  rle_ram_width ) begin
+          d_do_muxd[q] <= d_do_wide[ p*32+q];
+        end else begin
           d_do_muxd[q] <= 0;
         end
       end
     end
   end
 
-  if ( d_rom_en == 1 ) begin
+  if ( d_rom_en == 1 && view_rom_en == 1 && pod_disable == 0 ) begin
     d_do_muxd <= view_rom_data[31:0];
   end
 
@@ -1033,20 +1030,26 @@ end
 // Note that software reads this out in reverse order. Last byte is at addr 0.
 //-----------------------------------------------------------------------------
 integer r,s;
-//always @ ( view_rom_txt ) begin
-always @ ( posedge clk_cap ) begin
-  for ( r = 0; r < (view_rom_size/32); r=r+1 ) begin
-    for ( s = 0; s <= 31; s=s+1 ) begin
-      view_rom_rom[r][s] <= view_rom_txt[r*32+s];
+
+generate
+  if ( view_rom_en == 1 && pod_disable == 0 ) begin : gen_view_rom
+    always @ ( posedge clk_cap ) begin
+      view_rom_addr <= rom_addr[19:0];
+    end
+
+    always @ ( posedge clk_cap ) begin
+      for ( r = 0; r < (view_rom_size/32); r=r+1 ) begin
+        for ( s = 0; s <= 31; s=s+1 ) begin
+          view_rom_rom[r][s] <= view_rom_txt[r*32+s];
+        end
+      end
+    end
+
+    always @ ( posedge clk_cap ) begin
+      view_rom_data <= view_rom_rom[view_rom_addr];
     end
   end
-end
-
-always @ ( posedge clk_cap ) begin
-  if ( view_rom_en == 1 && pod_disable == 0 ) begin
-    view_rom_data <= view_rom_rom[ view_rom_addr ];
-  end
-end
+endgenerate
 
 
 endmodule // sump3_rle_pod
